@@ -9,6 +9,7 @@ import { GoalSheetSummary } from "./GoalSheetPanel";
 import { Goal } from "@/lib/portal/types";
 import { todayString } from "@/lib/portal/util";
 import { businessDays, perDay } from "@/lib/portal/workdays";
+import { hourTarget } from "@/lib/portal/profit";
 import { Card, ProgressBar, UnitBadge } from "./ui";
 
 function monthLabel(month: string) {
@@ -56,6 +57,7 @@ export function HomeGoalCards() {
   const goalSheets = usePortalStore((s) => s.goalSheets);
   const dailySales = usePortalStore((s) => s.dailySales);
   const staffCosts = usePortalStore((s) => s.staffCosts);
+  const profitSettings = usePortalStore((s) => s.profitSettings);
   if (!current) return null;
   const myLine = staffCosts.find((c) => c.staffId === current.id)?.profitLine ?? null;
 
@@ -108,7 +110,21 @@ export function HomeGoalCards() {
                 {mySales.revenue >= myLine ? `利益ラインを ${yen(mySales.revenue - myLine)} 上回っています` : `利益ラインまで あと ${yen(myLine - mySales.revenue)}`}
               </p>
             )}
-            {mySales.visitMinutes != null && <p className="mt-1 text-xs text-slate-600">訪問時間 {hoursLabel(mySales.visitMinutes)}</p>}
+            {(() => {
+              const h = hourTarget(current, mySales.month, mySales, staffCosts.find((c) => c.staffId === current.id), profitSettings);
+              if (mySales.visitMinutes == null && !h) return null;
+              return (
+                <p className="mt-1 text-xs text-slate-600">
+                  訪問時間 {hoursLabel(mySales.visitMinutes)}
+                  {h && (
+                    <span className="ml-1">
+                      ／ 目標 {hoursLabel(h.toDateMinutes)}(1日{h.perDay}時間)
+                      {h.ratio !== null && <span className={`ml-1 font-semibold ${h.ratio >= 1 ? "text-emerald-700" : "text-rose-600"}`}>{pct(h.ratio)}</span>}
+                    </span>
+                  )}
+                </p>
+              );
+            })()}
             {mySales.visits !== null && <p className="mt-1 text-xs text-slate-600">訪問件数 {mySales.visits}件{(() => { const d = perDay(mySales.visits, mySales.workDays ?? businessDays(mySales.month, mySales.periodEnd || undefined)); return d !== null ? `(1日あたり ${d.toFixed(1)}件)` : ""; })()}</p>}
             {latestDay && (
               <p className="mt-1 text-xs text-slate-600">

@@ -506,8 +506,12 @@ export interface StaffCost {
   /** staffId と同じ */
   id: string;
   staffId: string;
-  /** 月の給与(総支給。手当・賞与の月割りを含める) */
+  /** 月の給与(手当を含む総支給。賞与は含めない。賞与は bonus で月割りして足す) */
   monthlySalary: number | null;
+  /** 賞与(1回あたり)を手で決める場合の金額。未入力なら事業所の賞与総額を給与の割合で分ける */
+  bonusOverride?: number | null;
+  /** 計算結果: 賞与(1回あたり)の見込み */
+  bonus?: number | null;
   /** 常勤換算(1.0=常勤)。固定費を分け合う割合 */
   fte: number;
   /** 訪問などで売上を上げる職員か(事務などは false。その人件費は売上を上げる職員で分け合う) */
@@ -524,8 +528,10 @@ export interface FixedCost {
   id: string;
   unitId: BusinessUnitId;
   name: string;
-  /** 月額 */
+  /** 月額(kind が bonus のときは、事業所の賞与の1回あたりの総額) */
   amount: number;
+  /** fixed: 固定費(既定) / bonus: 賞与の総額(1回あたり) */
+  kind?: "fixed" | "bonus";
 }
 
 /** 利益ラインの計算の設定 */
@@ -534,4 +540,10 @@ export interface ProfitSettings {
   welfareRate: number;
   /** 目標利益率(売上に対する率。例 0.1) */
   marginRate: number;
+  /** 賞与を支給する月(例 [7, 12]) */
+  bonusMonths?: number[];
+  /** 営業日1日あたりの目標の訪問時間(時間)。看護師・准看護師 */
+  targetHoursNurse?: number;
+  /** 営業日1日あたりの目標の訪問時間(時間)。理学療法士・作業療法士・言語聴覚士 */
+  targetHoursRehab?: number;
 }

@@ -10,6 +10,7 @@ import { BusinessUnitId, FinanceMonthly, PersonalSales, Staff, Subsidy, SubsidyS
 import { formatDate, newId } from "@/lib/portal/util";
 import { MarginChart, MonthPoint, PersonalPoint, PersonalSalesChart, RevenueTargetChart } from "@/components/portal/FinanceCharts";
 import { ProfitLineTab } from "@/components/portal/ProfitLineTab";
+import { hourTarget } from "@/lib/portal/profit";
 import { DailySalesTab } from "@/components/portal/DailySalesTab";
 import { SaveBar, useUnsavedWarning } from "@/components/portal/useDraft";
 import {
@@ -539,6 +540,12 @@ function PersonalTab({
   };
   const sel = chartPerson ? personalSales.find((p) => p.staffId === chartPerson.id && p.month === month) : undefined;
   const selDays = sel ? (sel.workDays ?? businessDays(month, sel.periodEnd || undefined)) : null;
+  const profitSettings = usePortalStore((st) => st.profitSettings);
+  const hourOf = (personId: string, rec: PersonalSales | undefined) => {
+    const person = staff.find((s) => s.id === personId);
+    return person ? hourTarget(person, month, rec, staffCosts.find((c) => c.staffId === personId), profitSettings) : null;
+  };
+  const selHour = chartPerson ? hourOf(chartPerson.id, sel) : null;
 
   const rows = people.map((p) => {
     const rec = personalSales.find((x) => x.staffId === p.id && x.month === month);
@@ -561,7 +568,7 @@ function PersonalTab({
           ) : (
             <PersonalSalesChart data={history} selected={month} onSelect={changeMonth} profitLine={profitLine} height={230} />
           )}
-          <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 text-center sm:grid-cols-4 lg:grid-cols-7">
+          <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 text-center sm:grid-cols-5 xl:grid-cols-9">
             {[
               [`${Number(month.slice(5))}月の売上`, yen(sel?.revenue), true],
               ["目標", yen(sel?.target), false],
@@ -570,6 +577,12 @@ function PersonalTab({
               ["訪問件数", sel?.visits != null ? `${sel.visits}件` : "-", false],
               ["訪問時間", hoursLabel(sel?.visitMinutes), false],
               ["稼働日数", selDays ? `${selDays}日` : "-", false],
+              [
+                selHour ? `時間の目標(${selHour.perDay}時間/日)` : "時間の目標",
+                selHour ? `${hoursLabel(selHour.toDateMinutes)}${sel?.periodEnd ? `(${Number(sel.periodEnd.slice(8))}日まで)` : ""}` : "-",
+                false,
+              ],
+              ["時間の達成率", pct(selHour?.ratio ?? null), true],
             ].map(([label, value, strong]) => (
               <div key={String(label)}>
                 <p className="text-[11px] text-slate-500">{label}</p>
@@ -610,10 +623,10 @@ function PersonalTab({
             </div>
           </div>
           <div className="overflow-x-auto p-2">
-            <table className="w-full min-w-[640px] text-sm">
+            <table className="w-full min-w-[1040px] text-sm">
               <thead className="text-xs text-slate-500">
                 <tr className="text-right">
-                  {["氏名", "役職", "売上", "目標", "達成率", "訪問件数", "訪問時間", "稼働日数", "1日あたり売上", "1日あたり件数", "利益ライン"].map((h, i) => (
+                  {["氏名", "役職", "売上", "目標", "達成率", "訪問件数", "訪問時間", "時間の目標", "稼働日数", "1日あたり売上", "1日あたり件数", "利益ライン"].map((h, i) => (
                     <th key={h} className={clsx("whitespace-nowrap px-1.5 py-1.5 font-semibold", i < 2 && "text-left")}>
                       {h}
                     </th>
@@ -661,6 +674,18 @@ function PersonalTab({
                       </td>
                       <td className="w-24 px-1.5 py-1 text-right">{field("visits")}</td>
                       <td className="whitespace-nowrap px-1.5 py-1 text-right text-xs">{hoursLabel(rec?.visitMinutes)}</td>
+                      <td className="whitespace-nowrap px-1.5 py-1 text-right text-xs">
+                        {(() => {
+                          const h = hourOf(person.id, rec);
+                          if (!h) return "-";
+                          return (
+                            <>
+                              {hoursLabel(h.toDateMinutes)}
+                              {h.ratio !== null && <span className={clsx("ml-1", h.ratio >= 1 ? "text-emerald-700" : "text-rose-600")}>{pct(h.ratio)}</span>}
+                            </>
+                          );
+                        })()}
+                      </td>
                       <td className="w-20 px-1.5 py-1 text-right">{canEdit ? field("workDays") : (days ?? "-")}</td>
                       <td className="px-1.5 py-1 text-right font-mono text-xs font-bold text-brand-700">{yen(perDay(rec?.revenue, days))}</td>
                       <td className="px-1.5 py-1 text-right text-xs">{perDay(rec?.visits, days)?.toFixed(1) ?? "-"}</td>
@@ -685,7 +710,7 @@ function PersonalTab({
                     <td className="px-3 py-2">{yen(totalRevenue)}</td>
                     <td className="px-3 py-2">{yen(totalTarget)}</td>
                     <td className="px-1.5 py-2">{pct(totalTarget ? totalRevenue / totalTarget : null)}</td>
-                    <td colSpan={6} />
+                    <td colSpan={7} />
                   </tr>
                 </tfoot>
               )}

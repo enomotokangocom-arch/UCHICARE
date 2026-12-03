@@ -9,6 +9,7 @@ import { BUSINESS_UNITS } from "@/lib/portal/defaults";
 import { BusinessUnitId } from "@/lib/portal/types";
 import { todayString } from "@/lib/portal/util";
 import { businessDays, perDay, projectMonth } from "@/lib/portal/workdays";
+import { hourTarget } from "@/lib/portal/profit";
 import { Card, PageContainer, PageHeader, UnitBadge, buttonClass, inputClass } from "@/components/portal/ui";
 import { VisitCountImport } from "@/components/portal/VisitCountImport";
 
@@ -17,6 +18,7 @@ function PersonalPerDayTable({ units, all, month, setMonth }: { units: BusinessU
   const staff = usePortalStore((s) => s.staff);
   const personalSales = usePortalStore((s) => s.personalSales);
   const staffCosts = usePortalStore((s) => s.staffCosts);
+  const profitSettings = usePortalStore((s) => s.profitSettings);
   const [unit, setUnit] = useState<BusinessUnitId | "all">("all");
 
   const people = staff.filter((s) => s.active && (all ? unit === "all" || s.unitId === unit : units.includes(s.unitId)));
@@ -60,7 +62,7 @@ function PersonalPerDayTable({ units, all, month, setMonth }: { units: BusinessU
         <p className="px-4 py-6 text-center text-sm text-slate-400">この月の個人売上はまだ取り込まれていません。上のファイルを取り込んでください。</p>
       ) : (
         <div className="overflow-x-auto p-2">
-          <table className="w-full min-w-[1080px] text-sm">
+          <table className="w-full min-w-[1240px] text-sm">
             <thead className="text-xs text-slate-500">
               <tr className="text-right">
                 <th className="px-2 py-1.5 text-left font-semibold">氏名</th>
@@ -72,6 +74,8 @@ function PersonalPerDayTable({ units, all, month, setMonth }: { units: BusinessU
                 <th className="px-2 py-1.5 font-semibold">1件あたり</th>
                 <th className="px-2 py-1.5 font-semibold">訪問時間</th>
                 <th className="px-2 py-1.5 font-semibold">1日あたり時間</th>
+                <th className="px-2 py-1.5 font-semibold">時間の目標</th>
+                <th className="px-2 py-1.5 font-semibold">時間の達成率</th>
                 {partial && <th className="px-2 py-1.5 font-semibold">月末見込み</th>}
                 <th className="px-2 py-1.5 font-semibold">利益ライン</th>
                 <th className="px-2 py-1.5 font-semibold">目標</th>
@@ -83,6 +87,7 @@ function PersonalPerDayTable({ units, all, month, setMonth }: { units: BusinessU
                 const rec = r.rec!;
                 const d = days(r);
                 const projected = rec.periodEnd ? projectMonth(rec.revenue, d, month) : rec.revenue;
+                const h = hourTarget(r.person, month, rec, staffCosts.find((c) => c.staffId === r.person.id), profitSettings);
                 return (
                   <tr key={r.person.id}>
                     <td className="whitespace-nowrap px-2 py-1.5 text-left">
@@ -96,6 +101,10 @@ function PersonalPerDayTable({ units, all, month, setMonth }: { units: BusinessU
                     <td className="px-2 py-1.5 font-mono text-xs">{yen(rec.visits ? (rec.revenue ?? 0) / rec.visits : null)}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 text-xs">{hoursLabel(rec.visitMinutes)}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 text-xs">{hoursLabel(perDay(rec.visitMinutes, d))}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs" title={h ? `${h.perDay}時間 × 営業日${businessDays(month, rec.periodEnd || undefined)}日${h.fte !== 1 ? ` × ${h.fte}` : ""}` : undefined}>
+                      {h ? hoursLabel(h.toDateMinutes) : "-"}
+                    </td>
+                    <td className={`px-2 py-1.5 text-xs font-semibold ${h?.ratio == null ? "" : h.ratio >= 1 ? "text-emerald-700" : "text-rose-600"}`}>{pct(h?.ratio ?? null)}</td>
                     {partial && <td className="px-2 py-1.5 font-mono text-xs">{yen(projected)}</td>}
                     <td className="px-2 py-1.5 font-mono text-xs">
                       {(() => {
@@ -120,12 +129,13 @@ function PersonalPerDayTable({ units, all, month, setMonth }: { units: BusinessU
                 <td className="px-2 py-2">{perDay(totalVisits, totalDays)?.toFixed(1) ?? "-"}</td>
                 <td className="px-2 py-2 font-mono text-xs">{yen(totalVisits ? totalRevenue / totalVisits : null)}</td>
                 <td className="whitespace-nowrap px-2 py-2 text-xs">{hoursLabel(sum(rows.map((r) => r.rec?.visitMinutes)))}</td>
-                <td colSpan={partial ? 5 : 4} />
+                <td colSpan={partial ? 7 : 6} />
               </tr>
             </tfoot>
           </table>
           <p className="px-2 pt-2 text-[11px] text-slate-400">
             ※ 1日あたりの合計欄は「全員の売上 ÷ 全員の稼働日数の合計」(1人1日あたりの平均)です。稼働日数は取り込み時に個人ごとに変更できます。目標の達成率は{partial ? "月末見込み" : "月の売上"}で計算しています。
+            時間の目標 = 営業日1日あたり 看護師{profitSettings.targetHoursNurse ?? 4}時間・リハビリ職{profitSettings.targetHoursRehab ?? 4.5}時間 × {partial ? "集計の最終日までの" : "月の"}営業日数 × 常勤換算(「経営数値」→「利益ライン」で変更できます)。
           </p>
         </div>
       )}

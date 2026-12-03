@@ -68,7 +68,7 @@ import {
 } from "./types";
 
 /** 法定福利費など16%、目標利益率10% */
-export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { welfareRate: 0.16, marginRate: 0.1 };
+export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { welfareRate: 0.16, marginRate: 0.1, bonusMonths: [7, 12], targetHoursNurse: 4, targetHoursRehab: 4.5 };
 
 /** id を持つレコードの一覧に対する追加・更新・削除をまとめて作る */
 type Collection<T extends { id: string }> = {
