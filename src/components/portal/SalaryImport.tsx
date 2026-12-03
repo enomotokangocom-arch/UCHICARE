@@ -14,7 +14,12 @@ export type SalaryEdit = Partial<Pick<StaffCost, "monthlySalary" | "fte" | "reve
 
 const NAME_HINT = /氏名|名前|職員名|社員名|従業員名|スタッフ/;
 /** 給与の列の候補(先にあるものほど優先。基本給より総支給を選ぶ) */
-const SALARY_HINTS = [/総支給/, /支給合計/, /支給額/, /月の給与|月給/, /給与/, /基本給/];
+const SALARY_HINTS = [/総支給/, /支給合計/, /^支給額/, /月の給与|月給/, /給与/, /基本給/];
+/** 合計の列(役員報酬・通勤手当を差し引いてよい列) */
+const TOTAL_COL = /合計|総支給|^支給額/;
+const EXEC_COL = /役員報酬/;
+const COMMUTE_COL = /通勤手当/;
+const EMPLOYER_COL = /事業主負担合計/;
 const FTE_HINT = /常勤換算|換算/;
 const EARN_HINT = /売上を上げる|売上対象/;
 
@@ -23,6 +28,47 @@ const toNumber = (v: string) => {
   const t = v.normalize("NFKC").replace(/[,¥円\s]/g, "");
   return t === "" || Number.isNaN(Number(t)) ? null : Number(t);
 };
+/**
+ * 給与ソフトの「給与支給控除一覧表」のような横向きの表(1列が1人、行が項目)なら、
+ * 1行が1人の表に並べ替える。見出しは先頭の行になる。
+ */
+export function normalizeSalarySheet(data: string[][]): { rows: string[][]; headerIndex: number } {
+  for (let r = 0; r < Math.min(15, data.length); r++) {
+    const row = data[r] ?? [];
+    for (let c = 0; c < Math.min(5, row.length); c++) {
+      if (!NAME_HINT.test(row[c] ?? "")) continue;
+      const right = row.slice(c + 1).filter((x) => x.trim());
+      const below = data.slice(r + 1).map((x) => x[c] ?? "");
+      const numericRight = right.filter((x) => toNumber(x) !== null).length;
+      if (right.length >= 1 && numericRight < right.length / 2 && below.some((x) => SALARY_HINTS.some((h) => h.test(x)))) {
+        const width = Math.max(...data.map((x) => x.length));
+        const header = data.map((x) => (x[c] ?? "").trim());
+        const people: string[][] = [];
+        for (let k = c + 1; k < width; k++) {
+          const col = data.map((x) => x[k] ?? "");
+          if ((col[r] ?? "").trim()) people.push(col);
+        }
+        return { rows: [header, ...people], headerIndex: 0 };
+      }
+      const hi = data.slice(0, 15).findIndex((x) => x.some((y) => NAME_HINT.test(y)));
+      return { rows: data, headerIndex: hi >= 0 ? hi : findHeaderRow(data) };
+    }
+  }
+  return { rows: data, headerIndex: findHeaderRow(data) };
+}
+
+/** 複数のファイル(グループごとの一覧表など)を、見出しをそろえて1つの表にする */
+function mergeTables(tables: { rows: string[][]; headerIndex: number }[]): { rows: string[][]; headerIndex: number } {
+  if (tables.length === 1) return tables[0];
+  const header: string[] = [];
+  for (const t of tables) for (const h of t.rows[t.headerIndex] ?? []) if (h.trim() && !header.includes(h)) header.push(h);
+  const rows = tables.flatMap((t) => {
+    const hs = t.rows[t.headerIndex] ?? [];
+    return t.rows.slice(t.headerIndex + 1).map((r) => header.map((h) => r[hs.indexOf(h)] ?? ""));
+  });
+  return { rows: [header, ...rows], headerIndex: 0 };
+}
+
 const guess = (headers: string[], re: RegExp | RegExp[]) => {
   for (const r of Array.isArray(re) ? re : [re]) {
     const h = headers.find((x) => r.test(x));
@@ -41,6 +87,7 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
   const [rows, setRows] = useState<string[][] | null>(null);
   const [headerIndex, setHeaderIndex] = useState(0);
   const [cols, setCols] = useState({ name: "", salary: "", fte: "", earn: "" });
+  const [exclude, setExclude] = useState({ exec: true, commute: true });
   const [aliases, setAliases] = useState<Record<string, string>>({});
   const [fileName, setFileName] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -60,28 +107,33 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
   }
 
   async function onFile(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const files = [...(e.target.files ?? [])].filter((f) => !/\.pdf$/i.test(f.name));
     e.target.value = "";
-    if (!file) return;
+    if (!files.length) {
+      setMessage("⚠ PDFは読み込めません。同じ一覧表の Excel(.xlsx)か CSV を選んでください。");
+      return;
+    }
     setMessage(null);
     try {
-      let data: string[][];
-      if (/\.xlsx$/i.test(file.name)) {
-        const { readSheet } = await import("read-excel-file/browser");
-        const sheet = (await readSheet(file)) as unknown[][];
-        data = sheet.map((r) => r.map((c) => (c === null || c === undefined ? "" : String(c)))).filter((r) => r.some((c) => c.trim() !== ""));
-      } else {
-        data = await readCsvFile(file);
+      const tables = [];
+      for (const file of files) {
+        let data: string[][];
+        if (/\.xlsx$/i.test(file.name)) {
+          const { readSheet } = await import("read-excel-file/browser");
+          const sheet = (await readSheet(file)) as unknown[][];
+          data = sheet.map((r) => r.map((c) => (c === null || c === undefined ? "" : String(c)))).filter((r) => r.some((c) => c.trim() !== ""));
+        } else {
+          data = await readCsvFile(file);
+        }
+        tables.push(normalizeSalarySheet(data));
       }
-      // 見出し行: 「氏名」などがある行。なければ文字の多い行
-      const hi = data.slice(0, 15).findIndex((r) => r.some((c) => NAME_HINT.test(c)));
-      const h = hi >= 0 ? hi : findHeaderRow(data);
+      const { rows: data, headerIndex: h } = mergeTables(tables);
       const hs = data[h] ?? [];
       setRows(data);
       setHeaderIndex(h);
       setCols({ name: guess(hs, NAME_HINT), salary: guess(hs, SALARY_HINTS), fte: guess(hs, FTE_HINT), earn: guess(hs, EARN_HINT) });
       setAliases({});
-      setFileName(file.name);
+      setFileName(files.map((f) => f.name).join("、"));
     } catch (err) {
       setRows(null);
       setMessage(`⚠ 読み込めませんでした: ${err instanceof Error ? err.message : String(err)}`);
@@ -94,20 +146,36 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
     const si = headers.indexOf(cols.salary);
     const fi = cols.fte ? headers.indexOf(cols.fte) : -1;
     const ei = cols.earn ? headers.indexOf(cols.earn) : -1;
+    // 合計の列から差し引く列(役員報酬は固定費、通勤手当は試算表の経費で計算するため)
+    const minusCols = TOTAL_COL.test(cols.salary)
+      ? headers.map((h, i) => ((exclude.exec && EXEC_COL.test(h)) || (exclude.commute && COMMUTE_COL.test(h)) ? i : -1)).filter((i) => i >= 0 && i !== si)
+      : [];
+    const emp = headers.findIndex((h) => EMPLOYER_COL.test(h));
     return rows
       .slice(headerIndex + 1)
       .map((r) => {
         const rawName = (r[ni] ?? "").trim();
-        const salary = toNumber(r[si] ?? "");
+        const total = toNumber(r[si] ?? "");
+        const minus = minusCols.reduce((a, i) => a + (toNumber(r[i] ?? "") ?? 0), 0);
+        const salary = total === null ? null : total - minus;
+        const employer = emp >= 0 ? toNumber(r[emp] ?? "") : null;
         const fte = fi >= 0 ? toNumber(r[fi] ?? "") : null;
         const earnRaw = ei >= 0 ? (r[ei] ?? "").trim() : "";
         const earn = earnRaw === "" ? null : /^(1|○|〇|はい|true|yes)$/i.test(earnRaw);
-        return { rawName, salary, fte, earn, staffId: aliases[rawName] ?? matchStaff(rawName, staff, {}) };
+        return { rawName, total, minus, salary, employer, fte, earn, staffId: aliases[rawName] ?? matchStaff(rawName, staff, {}) };
       })
       .filter((r) => r.rawName && !/合計|総計|小計/.test(r.rawName) && r.salary !== null);
   })();
   const matched = preview.filter((r) => r.staffId);
   const unmatched = preview.filter((r) => !r.staffId);
+  const hasMinus = preview.some((r) => r.minus);
+  const canMinus = TOTAL_COL.test(cols.salary) && headers.some((h) => EXEC_COL.test(h) || COMMUTE_COL.test(h));
+  // 会社負担(社会保険など)の率の参考: 事業主負担合計 ÷ 支給合計
+  const employerRate = (() => {
+    const w = preview.filter((r) => r.employer !== null && r.total);
+    const t = w.reduce((a, r) => a + (r.total ?? 0), 0);
+    return t > 0 ? w.reduce((a, r) => a + (r.employer ?? 0), 0) / t : null;
+  })();
 
   function apply() {
     const edits: Record<string, SalaryEdit> = {};
@@ -143,13 +211,20 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
     <Card className="border-gold-300">
       <h2 className="text-sm font-bold text-slate-900">📤 給与データをアップロード</h2>
       <p className="mt-0.5 text-xs text-slate-500">
-        給与ソフトの支給一覧(Excel .xlsx または CSV)か、ひな形に入力したファイルを選んでください。氏名と月の給与(総支給)の列を選ぶと、職員ごとに表へ入ります。
+        給与ソフトの「給与支給控除一覧表」などの支給一覧(Excel .xlsx または CSV)か、ひな形に入力したファイルを選んでください。支給グループごとのファイルは、まとめて選べます(1列が1人の横向きの表も読めます)。
         ファイルはこのブラウザの中だけで読み取り、保存されるのは職員ごとの金額だけです。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <label className={`${buttonClass.primary} cursor-pointer`}>
           📄 ファイルを選ぶ
-          <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" onChange={onFile} aria-label="給与データのファイル" />
+          <input
+            type="file"
+            multiple
+            accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="hidden"
+            onChange={onFile}
+            aria-label="給与データのファイル"
+          />
         </label>
         <button type="button" className={buttonClass.secondary} onClick={downloadTemplate}>
           ⬇ ひな形をダウンロード(CSV)
@@ -174,6 +249,23 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
             {colSelect("fte", "常勤換算の列", true)}
             {colSelect("earn", "売上を上げる(1/0)の列", true)}
           </div>
+          {canMinus && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={exclude.exec} onChange={(e) => setExclude({ ...exclude, exec: e.target.checked })} />
+                役員報酬を除く(試算表の固定費に入れているため)
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={exclude.commute} onChange={(e) => setExclude({ ...exclude, commute: e.target.checked })} />
+                通勤手当を除く(試算表の経費に入れているため)
+              </label>
+            </div>
+          )}
+          {employerRate !== null && (
+            <p className="text-xs text-slate-500">
+              参考: このファイルの会社負担(事業主負担合計 ÷ 支給合計)は {(employerRate * 100).toFixed(1)}% です(労災保険などは含まれません)。
+            </p>
+          )}
 
           {preview.length === 0 ? (
             <p className="text-sm text-slate-500">氏名と給与の列を選ぶと、ここに読み取った内容が出ます。</p>
@@ -184,6 +276,8 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
                   <tr>
                     <th className="px-2 py-1.5 text-left">ファイルの氏名</th>
                     <th className="px-2 py-1.5 text-left">職員</th>
+                    {hasMinus && <th className="px-2 py-1.5 text-right">支給合計</th>}
+                    {hasMinus && <th className="px-2 py-1.5 text-right">除いた額</th>}
                     <th className="px-2 py-1.5 text-right">月の給与</th>
                     <th className="px-2 py-1.5 text-right">常勤換算</th>
                     <th className="px-2 py-1.5 text-center">売上を上げる</th>
@@ -210,6 +304,8 @@ export function SalaryImport({ onApply }: { onApply: (edits: Record<string, Sala
                             ))}
                         </select>
                       </td>
+                      {hasMinus && <td className="px-2 py-1 text-right font-mono text-xs text-slate-500">{yen(r.total)}</td>}
+                      {hasMinus && <td className="px-2 py-1 text-right font-mono text-xs text-slate-500">{r.minus ? `−${yen(r.minus)}` : "-"}</td>}
                       <td className="px-2 py-1 text-right font-mono">{yen(r.salary)}</td>
                       <td className="px-2 py-1 text-right">{r.fte ?? "-"}</td>
                       <td className="px-2 py-1 text-center">{r.earn === null ? "-" : r.earn ? "○" : "×"}</td>
