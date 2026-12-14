@@ -318,7 +318,35 @@ function removeVisit(id) {
   if (S.db) S.db.collection('data/users/' + S.uid).doc(id).delete().catch(function () { banner('削除に失敗しました。もう一度お試しください。'); });
 }
 
+// Opened as a local file (e.g. from the ZIP): keep visits in this browser's storage.
+function startLocal() {
+  var KEY = 'ergo-field-note-visits-v1', store;
+  try { store = JSON.parse(localStorage.getItem(KEY) || '{}'); localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) { return false; }
+  function persist() { localStorage.setItem(KEY, JSON.stringify(store)); }
+  S.db = { collection: function () { return { doc: function (id) { return {
+    set: function (d) { try { store[id] = d; persist(); return Promise.resolve(); } catch (e) { return Promise.reject({ code: 'quota_exceeded' }); } },
+    delete: function () { try { delete store[id]; persist(); } catch (e) {} return Promise.resolve(); }
+  }; } }; } };
+  S.uid = 'local'; S.local = true;
+  Object.keys(store).forEach(function (k) { if (store[k] && store[k].units) S.visits[k] = store[k]; });
+  S.downloads = { save: function (r) {
+    var blob = r.data instanceof Blob ? r.data : new Blob([r.data], { type: 'text/plain;charset=utf-8' });
+    return new Promise(function (res) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var a = document.createElement('a'); a.href = fr.result; a.download = String(r.filename).replace(/[\\/:*?"<>|]/g, '_');
+        document.body.appendChild(a); a.click(); a.remove(); res({ status: 'saved' });
+      };
+      fr.readAsDataURL(blob);
+    });
+  } };
+  setSave('saved', 'このブラウザに保存');
+  banner('ファイル版:記録はこのパソコンのこのブラウザ内に保存されます。別のブラウザや端末では見えず、ブラウザのデータを消去すると消えます。訪問ごとにCSVと報告書の下書きを保存しておいてください。AIによる所見文の下書きはファイル版では使えません。');
+  render();
+  return true;
+}
 function boot() {
+  if (location.protocol === 'file:' && !(window.claude && window.claude.use)) { if (startLocal()) return; }
   if (!window.claude || !window.claude.use) { offline(); return; }
   var to = setTimeout(offline, 11000);
   Promise.all([window.claude.use('user'), window.claude.use('db')]).then(function (r) {
